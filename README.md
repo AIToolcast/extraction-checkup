@@ -235,3 +235,11 @@ response times and continuing updates are not guaranteed.
   instruction and schema; pasted JSON; grouped, safely rendered findings;
   six labeled controls; reset; plain-text report copy/download; optional
   usage-event integration.
+
+---
+
+## Production n8n Kit & Async Engineering Services
+
+- **Need a drop-in n8n acceptance workflow for client handovers?** The [Invoice Handoff Acceptance Kit for n8n ($49)](https://aitoolcast.com/products/n8n-invoice-handoff-kit/) bundles an importable n8n workflow, 3 synthetic PDFs, 15 pass/fail calibration tests, client-ready HTML/JSON reports, and an unlimited client-project license.
+- **Want us to fix or harden your n8n / extraction workflow?** Book a fixed-price 48-hour async sprint at [aitoolcast.com/services](https://aitoolcast.com/services/) (data scripts from $199, n8n workflow builds/repairs $349 — no calls required).
+- **More free n8n & automation tools:** [Item Linking Lab](https://aitoolcast.com/tools/item-linking-lab/) · [Webhook Sequence Fixtures](https://aitoolcast.com/tools/webhook-sequence-fixtures/)
