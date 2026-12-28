@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { ANSWER } from './fixture.mjs';
-import { compareInvoice, reportText, INPUT_LIMIT } from './compare.mjs';
+import { compareInvoice, compareCustom, reportText, INPUT_LIMIT } from './compare.mjs';
 
 const sample = name => readFileSync(new URL(`./tests/samples/${name}.json`, import.meta.url), 'utf8');
 const correctText = sample('identical_correct');
@@ -289,4 +289,43 @@ test('repeated checks do not alter the fixed fixture or retain a previous result
   assert.equal(compareInvoice(correctText).status, 'match');
   assert.equal(compareInvoice(sample('wrong_total')).findings.length, 1);
   assert.equal(JSON.stringify(ANSWER), before);
+});
+
+test('swapped equal-price item IDs pass JSON syntax, shape, and $147.47 math yet fail source match', () => {
+  const report = compareInvoice(sample('swapped_item_ids'));
+  assert.equal(report.status, 'differences');
+  assert.equal(report.matched_fields, 35);
+  assert.equal(report.expected_fields, 37);
+  assert.deepEqual(report.layers.map(l => l.status), ['pass', 'pass', 'pass', 'fail']);
+  assert.deepEqual(valueErrors(report).map(f => [f.path, f.expected, f.received]), [
+    ['$.line_items[line_id="01"].item_id', '"0008"', '"0012"'],
+    ['$.line_items[line_id="02"].item_id', '"0012"', '"0008"'],
+  ]);
+});
+
+test('compareCustom diffs user-supplied JSON, aligns arrays by unique key, and catches swapped SKUs', () => {
+  const swapped = sample('swapped_item_ids');
+  const report = compareCustom(correctText, swapped, { arrayKey: 'auto' });
+  assert.equal(report.status, 'differences');
+  assert.equal(report.matched_fields, 35);
+  assert.equal(report.expected_fields, 37);
+  assert.deepEqual(report.layers.map(l => l.status), ['pass', 'pass', 'pass', 'fail']);
+  // Reordered array with identical data passes cleanly when aligned by key
+  const reordered = JSON.parse(correctText);
+  reordered.line_items.reverse();
+  const ok = compareCustom(correctText, JSON.stringify(reordered), { arrayKey: 'line_id' });
+  assert.equal(ok.status, 'match');
+  assert.equal(ok.matched_fields, 37);
+});
+
+test('compareCustom catches leading-zero string-to-number loss, duplicate keys, and missing rows', () => {
+  const expected = JSON.stringify({ order_id: '00042', items: [{ sku: '0008', qty: 2 }, { sku: '0012', qty: 3 }] });
+  const stripped = JSON.stringify({ order_id: 42, items: [{ sku: '0008', qty: 2 }] });
+  const report = compareCustom(expected, stripped, { arrayKey: 'auto' });
+  assert.equal(report.status, 'differences');
+  assert(codes(report).includes('leading_zero_loss'));
+  assert(codes(report).includes('missing_row'));
+  const dup = compareCustom(expected, '{"order_id":"00042","order_id":"00099","items":[]}');
+  assert.equal(dup.status, 'invalid');
+  assert.deepEqual(codes(dup), ['duplicate_key']);
 });

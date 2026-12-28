@@ -1,17 +1,39 @@
-import { compareInvoice, reportText, INPUT_LIMIT } from './compare.mjs';
+import { compareInvoice, compareCustom, reportText, INPUT_LIMIT } from './compare.mjs';
+import { ANSWER } from './fixture.mjs';
 
-// Measurement failure never prevents the local exercise from working.
-const usage = import('./usage.mjs').then(module => module.createUsageTracker({ tool: 'extraction-checkup' })).catch(() => null);
-const track = (name, sample = false) => { usage.then(tracker => tracker?.event(name, { sample })).catch(() => {}); };
+// Measurement failure never prevents local verification from working.
+const usagePractice = import('./usage.mjs').then(m => m.createUsageTracker({ tool: 'extraction-checkup' })).catch(() => null);
+const usageByo = import('./usage.mjs').then(m => m.createUsageTracker({ tool: 'extraction-checkup-byo' })).catch(() => null);
+const trackPractice = (name, sample = false) => { usagePractice.then(t => t?.event(name, { sample })).catch(() => {}); };
+const trackByo = (name, sample = false) => { usageByo.then(t => t?.event(name, { sample })).catch(() => {}); };
+
 const byId = id => document.getElementById(id);
 if (new URLSearchParams(location.search).get('qa') === '1') byId('qa-notice')?.removeAttribute('hidden');
+
+const tabByo = byId('tab-byo');
+const tabPractice = byId('tab-practice');
+const panelByo = byId('panel-byo');
+const panelPractice = byId('panel-practice');
+const practiceInputWrap = byId('practice-input-wrap');
+
 const input = byId('response');
+const byoExpected = byId('byo-expected');
+const byoActual = byId('byo-actual');
+const byoArrayKey = byId('byo-array-key');
 const reportArea = byId('report');
 const controls = byId('report-controls');
+
+let activeMode = 'byo';
 let sampleMode = false;
 let sampleName = '';
+let loadedExampleText = '';
+let byoSampleMode = false;
+let byoLoadedExpected = '';
+let byoLoadedActual = '';
 let output = '';
+let lastFixtureExport = null;
 let reportSample = false;
+let reportMode = 'byo';
 let sampleRequest = 0;
 
 function announce(message, target = 'status') { byId(target).textContent = message; }
@@ -22,13 +44,47 @@ function element(tag, text, className) {
   return node;
 }
 
-function clearReport(message = 'Paste your response and choose Compare response. The report will show exact expected and received values, with format issues and uncertainty kept separate.') {
+function setMode(mode) {
+  activeMode = mode === 'practice' ? 'practice' : 'byo';
+  const isByo = activeMode === 'byo';
+  tabByo.setAttribute('aria-selected', String(isByo));
+  tabPractice.setAttribute('aria-selected', String(!isByo));
+  tabByo.className = isByo ? 'mode-tab active' : 'mode-tab secondary';
+  tabPractice.className = !isByo ? 'mode-tab active' : 'mode-tab secondary';
+  panelByo.hidden = !isByo;
+  panelPractice.hidden = isByo;
+  practiceInputWrap.hidden = isByo;
+  clearReport(isByo
+    ? 'Paste Expected + Model JSON and click Compare JSON — or load the 1-click swapped-SKU example.'
+    : 'Paste your Invoice 000147 response and choose Compare response, or load a synthetic example.');
+  announce('');
+}
+
+tabByo.addEventListener('click', () => setMode('byo'));
+tabPractice.addEventListener('click', () => setMode('practice'));
+if (location.hash === '#practice' || location.hash === '#check-title') setMode('practice');
+
+function clearReport(message = 'Paste JSON and compare to inspect all four validation layers.') {
   reportArea.replaceChildren(element('p', message, 'empty-message'));
   reportArea.dataset.state = 'empty';
   controls.hidden = true;
   byId('plain-report').value = '';
   input.removeAttribute('aria-invalid');
+  byoExpected.removeAttribute('aria-invalid');
+  byoActual.removeAttribute('aria-invalid');
   output = '';
+  lastFixtureExport = null;
+}
+
+function editedExampleLabel() {
+  if (activeMode === 'byo') {
+    return byoSampleMode && (byoExpected.value !== byoLoadedExpected || byoActual.value !== byoLoadedActual)
+      ? 'Example pair edited. Treated as synthetic demo until reset.'
+      : '';
+  }
+  return sampleMode && input.value !== loadedExampleText
+    ? `Input changed after loading ${sampleName}. Its origin is unverified.`
+    : '';
 }
 
 function updateInputState() {
@@ -36,31 +92,59 @@ function updateInputState() {
   const source = byId('input-source');
   source.dataset.sample = String(sampleMode);
   source.textContent = sampleMode
-    ? `Synthetic example: ${sampleName}. Reset before pasting your own response. Example checks do not count as reader use.`
+    ? `${editedExampleLabel() || `Synthetic example: ${sampleName}.`} Reset before pasting your own response. Example checks do not count as reader use.`
     : 'Your response is not saved here. Reset clears the exercise.';
+  const byoSrc = byId('byo-source');
+  byoSrc.dataset.sample = String(byoSampleMode);
+  byoSrc.textContent = byoSampleMode
+    ? `${editedExampleLabel() || 'Loaded synthetic swapped-SKU example pair.'} Click Reset before pasting your own JSON. Example checks are excluded from reader counts.`
+    : 'Your JSON never leaves this browser tab. Reset clears both inputs.';
 }
 
 const groupLabels = {
   value: 'Value differences', missing: 'Missing or uncertain',
-  format: 'Format and representation', structure: 'Row or schema structure',
+  format: 'Format & type issues', structure: 'Row or schema structure',
   extra: 'Extra fields or rows', input: 'Input problem'
 };
 
-function showReport(report) {
+function renderLayers(layers) {
+  if (!layers?.length) return null;
+  const grid = element('div', undefined, 'layer-grid');
+  for (const layer of layers) {
+    const card = element('div', undefined, `layer-card ${layer.status}`);
+    const top = element('div', undefined, 'layer-top');
+    top.append(element('span', layer.name, 'layer-name'));
+    const badge = layer.status === 'pass' ? 'PASS' : layer.status === 'fail' ? 'FAIL' : 'N/A';
+    top.append(element('span', badge, `layer-badge ${layer.status}`));
+    card.append(top, element('p', layer.detail, 'layer-detail'));
+    grid.append(card);
+  }
+  return grid;
+}
+
+function showReport(report, isSample, mode) {
   reportArea.replaceChildren();
   reportArea.dataset.state = report.status;
   const summary = element('div', undefined, `report-summary ${report.status}`);
-  const title = report.status === 'match' ? 'All 37 fields match this exercise.'
+  const title = report.status === 'match'
+    ? (mode === 'byo' ? `All ${report.expected_fields} expected fields match.` : 'All 37 fields match this exercise.')
     : report.status === 'invalid' ? 'The JSON could not be compared.'
     : `${report.matched_fields} of ${report.expected_fields} fields match.`;
   summary.append(element('strong', title));
   summary.append(element('p', report.status === 'invalid'
     ? 'No field values were judged. Fix the input problem below and compare again.'
     : report.status === 'match'
-      ? 'No value, format, missing-field or extra-field findings under the fixed rules.'
-      : `${report.findings.length} finding${report.findings.length === 1 ? '' : 's'} to review. A format or uncertainty finding is not a wrong-value verdict.`));
-  if (sampleMode) summary.append(element('p', `Built-in synthetic example: ${sampleName}. This is not an observed AI result.`, 'sample-label'));
+      ? 'Zero value, format, missing-field, or extra-field findings.'
+      : `${report.findings.length} finding${report.findings.length === 1 ? '' : 's'} to review. Format/type findings remain separate from wrong-value verdicts.`));
+  const editedLabel = editedExampleLabel();
+  if (isSample) {
+    summary.append(element('p', editedLabel || `Built-in synthetic example${sampleName ? `: ${sampleName}` : ''}. Not an observed AI result.`, 'sample-label'));
+  }
   reportArea.append(summary);
+
+  const layersEl = renderLayers(report.layers);
+  if (layersEl) reportArea.append(layersEl);
+
   for (const [kind, label] of Object.entries(groupLabels)) {
     const findings = report.findings.filter(finding => finding.kind === kind);
     if (!findings.length) continue;
@@ -82,15 +166,91 @@ function showReport(report) {
     }
     reportArea.append(group);
   }
-  output = (sampleMode ? `Input: built-in synthetic example (${sampleName}); not an observed AI output.\n\n` : '') + reportText(report);
-  reportSample = sampleMode;
+  const sampleReportLabel = editedLabel || `Input: built-in synthetic example${sampleName ? ` (${sampleName})` : ''}; not an observed AI output.`;
+  output = (isSample ? `${sampleReportLabel}\n\n` : '') + reportText(report);
+  reportSample = isSample;
+  reportMode = mode;
   byId('plain-report').value = output;
   controls.hidden = false;
-  input.setAttribute('aria-invalid', String(report.status === 'invalid'));
   byId('report-title').focus();
   announce(report.status === 'invalid' ? 'JSON could not be compared. Review the input problem.' : title);
 }
 
+// --- BYO JSON Mode ---
+byId('byo-compare').addEventListener('click', () => {
+  if (!byoExpected.value.trim() || !byoActual.value.trim()) {
+    clearReport('Paste both Expected JSON and Model output JSON first — or click Load swapped-SKU example.');
+    if (!byoExpected.value.trim()) { byoExpected.setAttribute('aria-invalid', 'true'); byoExpected.focus(); }
+    else { byoActual.setAttribute('aria-invalid', 'true'); byoActual.focus(); }
+    announce('Paste both Expected JSON and Model output JSON before comparing.');
+    return;
+  }
+  trackByo('start', byoSampleMode);
+  const report = compareCustom(byoExpected.value, byoActual.value, { arrayKey: byoArrayKey.value });
+  showReport(report, byoSampleMode, 'byo');
+  byoExpected.setAttribute('aria-invalid', String(report.status === 'invalid' && report.findings[0]?.path?.includes('expected')));
+  byoActual.setAttribute('aria-invalid', String(report.status === 'invalid' && report.findings[0]?.path?.includes('model')));
+  if (report.status === 'match' || report.status === 'differences') {
+    trackByo('complete', byoSampleMode);
+    try {
+      lastFixtureExport = {
+        schema: 'aitoolcast-regression-fixture-v1',
+        created_at: new Date().toISOString(),
+        array_key: byoArrayKey.value,
+        expected: JSON.parse(byoExpected.value),
+        actual: JSON.parse(byoActual.value),
+        report,
+      };
+    } catch { lastFixtureExport = null; }
+  }
+});
+
+for (const box of [byoExpected, byoActual]) {
+  box.addEventListener('input', () => {
+    updateInputState();
+    if (output || box.hasAttribute('aria-invalid')) clearReport('Input changed. Click Compare JSON to regenerate the report.');
+  });
+}
+
+byId('byo-reset').addEventListener('click', () => {
+  byoExpected.value = '';
+  byoActual.value = '';
+  byoSampleMode = false;
+  byoLoadedExpected = '';
+  byoLoadedActual = '';
+  byId('plain-report-detail').open = false;
+  updateInputState();
+  clearReport('Cleared. Paste your own Expected JSON and Model output JSON.');
+  announce('Reset complete. Paste your own JSON.');
+  byoExpected.focus();
+});
+
+byId('byo-load-example').addEventListener('click', async () => {
+  if ((byoExpected.value.trim() || byoActual.value.trim()) && !await confirmSampleReplace()) return;
+  const swapped = structuredClone(ANSWER);
+  swapped.line_items[0].item_id = '0012';
+  swapped.line_items[1].item_id = '0008';
+  byoExpected.value = JSON.stringify(ANSWER, null, 2);
+  byoActual.value = JSON.stringify(swapped, null, 2);
+  byoLoadedExpected = byoExpected.value;
+  byoLoadedActual = byoActual.value;
+  byoSampleMode = true;
+  sampleName = 'Swapped equal-price item IDs (0008 <-> 0012)';
+  updateInputState();
+  const report = compareCustom(byoExpected.value, byoActual.value, { arrayKey: byoArrayKey.value });
+  showReport(report, true, 'byo');
+  lastFixtureExport = {
+    schema: 'aitoolcast-regression-fixture-v1',
+    created_at: new Date().toISOString(),
+    synthetic_example: true,
+    array_key: byoArrayKey.value,
+    expected: ANSWER,
+    actual: swapped,
+    report,
+  };
+});
+
+// --- Practice Invoice 000147 Mode ---
 byId('compare').addEventListener('click', () => {
   if (!input.value.trim()) {
     clearReport('Paste a JSON response first, or load a clearly labeled synthetic example below the input.');
@@ -99,10 +259,23 @@ byId('compare').addEventListener('click', () => {
     announce('Paste a JSON response before comparing.');
     return;
   }
-  track('start', sampleMode);
+  trackPractice('start', sampleMode);
   const report = compareInvoice(input.value);
-  showReport(report);
-  if (report.status === 'match' || report.status === 'differences') track('complete', sampleMode);
+  showReport(report, sampleMode, 'practice');
+  input.setAttribute('aria-invalid', String(report.status === 'invalid'));
+  if (report.status === 'match' || report.status === 'differences') {
+    trackPractice('complete', sampleMode);
+    try {
+      lastFixtureExport = {
+        schema: 'aitoolcast-regression-fixture-v1',
+        created_at: new Date().toISOString(),
+        fixture: 'synthetic-invoice-000147',
+        expected: ANSWER,
+        actual: JSON.parse(input.value),
+        report,
+      };
+    } catch { lastFixtureExport = null; }
+  }
 });
 
 input.addEventListener('input', () => {
@@ -117,6 +290,7 @@ byId('reset').addEventListener('click', () => {
   input.value = '';
   sampleMode = false;
   sampleName = '';
+  loadedExampleText = '';
   byId('plain-report-detail').open = false;
   updateInputState();
   clearReport();
@@ -148,6 +322,7 @@ byId('load-sample').addEventListener('click', async () => {
     const text = await response.text();
     if (request !== sampleRequest) return;
     input.value = text;
+    loadedExampleText = input.value;
     sampleMode = true;
     sampleName = name;
     clearReport('Synthetic example loaded. Choose Compare response to inspect the prepared control.');
@@ -191,33 +366,56 @@ byId('copy-schema').addEventListener('click', async () => {
 
 byId('copy-report').addEventListener('click', async () => {
   if (!output) return;
-  const text = output;
-  const sample = reportSample;
-  const copied = await copy(text, 'Report copied.', 'Clipboard unavailable. Select the plain-text report below or download it.');
-  if (copied) track('copy', sample);
-  else {
+  const copied = await copy(output, 'Report copied.', 'Clipboard unavailable. Select the plain-text report below or download it.');
+  if (copied) {
+    if (reportMode === 'byo') trackByo('copy', reportSample);
+    else trackPractice('copy', reportSample);
+  } else {
     byId('plain-report-detail').open = true;
     byId('plain-report').focus();
     byId('plain-report').select();
   }
 });
 
-byId('download-report').addEventListener('click', () => {
-  if (!output) return;
+function triggerDownload(content, filename, mime) {
   let url;
   try {
-    url = URL.createObjectURL(new Blob([output], { type: 'text/plain;charset=utf-8' }));
+    url = URL.createObjectURL(new Blob([content], { type: mime }));
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = 'ai-extraction-checkup-report.txt';
+    anchor.download = filename;
     document.body.append(anchor);
     anchor.click();
     anchor.remove();
-    track('export', reportSample);
-    announce('Report download started. Check your browser’s downloads.');
-  } catch { announce('The download could not be started. Copy the report or select its plain text instead.'); }
+    return true;
+  } catch { return false; }
   finally { if (url) setTimeout(() => URL.revokeObjectURL(url), 30000); }
+}
+
+byId('download-report').addEventListener('click', () => {
+  if (!output) return;
+  if (triggerDownload(output, 'ai-extraction-checkup-report.txt', 'text/plain;charset=utf-8')) {
+    if (reportMode === 'byo') trackByo('export', reportSample);
+    else trackPractice('export', reportSample);
+    announce('Report download started. Check your browser’s downloads.');
+  } else {
+    announce('The download could not be started. Copy the report or select its plain text instead.');
+  }
 });
 
-byId('download-practice').addEventListener('click', () => track('practice_download'));
+byId('download-fixture').addEventListener('click', () => {
+  if (!lastFixtureExport) {
+    announce('Compare valid JSON first to export a regression fixture.');
+    return;
+  }
+  if (triggerDownload(JSON.stringify(lastFixtureExport, null, 2) + '\n', 'aitoolcast-regression-fixture.json', 'application/json;charset=utf-8')) {
+    if (reportMode === 'byo') trackByo('export', reportSample);
+    else trackPractice('export', reportSample);
+    announce('Regression fixture JSON download started.');
+  } else {
+    announce('Fixture download failed.');
+  }
+});
+
+byId('download-practice').addEventListener('click', () => trackPractice('practice_download'));
 updateInputState();

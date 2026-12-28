@@ -1,6 +1,7 @@
 const ORIGIN = 'https://aitoolcast.com';
+const ALLOWED_TOOLS = new Set(['extraction-checkup', 'extraction-checkup-byo', 'webhook-hmac-verifier', 'csv-validator', 'webhook-sequence-fixtures']);
 const EVENTS = new Set(['arrival', 'start', 'complete', 'copy', 'export', 'practice_download']);
-const SOURCES = new Set(['x', 'github', 'google', 'bing', 'nouploadtools', 'supatools']);
+const SOURCES = new Set(['x', 'github', 'google', 'bing', 'n8n', 'reddit', 'hn', 'rss', 'nouploadtools', 'supatools']);
 const CAMPAIGNS = new Set(['free-tool-launch', 'newsroom']);
 
 function sourceFor(url, referrer) {
@@ -14,6 +15,9 @@ function sourceFor(url, referrer) {
     if (['github.com', 'www.github.com'].includes(from.hostname)) return 'github';
     if (['google.com', 'www.google.com'].includes(from.hostname)) return 'google';
     if (['bing.com', 'www.bing.com'].includes(from.hostname)) return 'bing';
+    if (from.hostname === 'community.n8n.io') return 'n8n';
+    if (['reddit.com', 'www.reddit.com', 'old.reddit.com'].includes(from.hostname)) return 'reddit';
+    if (from.hostname === 'news.ycombinator.com') return 'hn';
     if (['https:', 'http:'].includes(from.protocol)) {
       if (['nouploadtools.com', 'www.nouploadtools.com'].includes(from.hostname)) return 'nouploadtools';
       if (['supatools.dev', 'www.supatools.dev'].includes(from.hostname)) return 'supatools';
@@ -30,7 +34,7 @@ export function createUsageTracker({ tool = 'extraction-checkup', browser = glob
     || browser.navigator?.msDoNotTrack === '1';
   let url;
   try { url = new URL(browser.location.href); } catch { return disabled; }
-  if (tool !== 'extraction-checkup' || url.origin !== ORIGIN || url.searchParams.get('qa') === '1'
+  if (!ALLOWED_TOOLS.has(tool) || url.origin !== ORIGIN || url.searchParams.get('qa') === '1'
       || optedOut() || typeof browser.crypto?.randomUUID !== 'function' || typeof browser.fetch !== 'function') return disabled;
   const source = sourceFor(url, browser.document?.referrer);
   const taggedCampaign = url.searchParams.get('utm_campaign');
